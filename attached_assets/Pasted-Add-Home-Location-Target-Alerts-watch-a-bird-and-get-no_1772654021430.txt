@@ -1,0 +1,150 @@
+Add “Home Location Target Alerts” (watch a bird and get notified when it’s reported near my home location).
+
+Assume we already ingest external sightings into SQLite table `external_sightings` with at least:
+- external_id TEXT PRIMARY KEY
+- provider TEXT
+- species_id TEXT (or species_name TEXT if mapping not ready)
+- observed_at TEXT
+- lat REAL
+- lon REAL
+- place_name TEXT
+- count INTEGER
+- fetched_at TEXT
+
+If `external_sightings` does not exist yet, create it and add a placeholder fetcher (can be stubbed) so the alert system still works.
+
+--------------------------------
+DATABASE
+
+1) Create table `user_settings` (single-user friendly, but structured for multi-user):
+- user_id TEXT PRIMARY KEY
+- home_name TEXT
+- home_lat REAL
+- home_lon REAL
+- home_radius_km REAL DEFAULT 10
+- quiet_hours_json TEXT DEFAULT '{"start":"22:00","end":"07:00"}'
+- created_at TEXT
+- updated_at TEXT
+
+Seed a default row for user_id='local' with home_lat/home_lon null.
+
+2) Create table `watch_rules`:
+- rule_id TEXT PRIMARY KEY
+- user_id TEXT NOT NULL
+- species_id TEXT NOT NULL   (or species_name TEXT if mapping not ready)
+- radius_km REAL DEFAULT 10
+- hours_window INTEGER DEFAULT 48
+- quiet_hours_json TEXT DEFAULT '{"start":"22:00","end":"07:00"}'
+- enabled INTEGER DEFAULT 1
+- created_at TEXT
+
+3) Create table `alert_fires`:
+- id TEXT PRIMARY KEY
+- rule_id TEXT NOT NULL
+- external_id TEXT NOT NULL
+- fired_at TEXT NOT NULL
+Add UNIQUE(rule_id, external_id)
+
+4) Create table `alerts` (in-app notification feed):
+- alert_id TEXT PRIMARY KEY
+- user_id TEXT NOT NULL
+- rule_id TEXT NOT NULL
+- external_id TEXT NOT NULL
+- title TEXT NOT NULL
+- message TEXT NOT NULL
+- lat REAL
+- lon REAL
+- place_name TEXT
+- observed_at TEXT
+- created_at TEXT
+- read INTEGER DEFAULT 0
+
+--------------------------------
+BACKEND API (Express)
+
+Add endpoints:
+
+User settings (home):
+GET  /api/settings
+PUT  /api/settings
+Body for PUT:
+{ home_name, home_lat, home_lon, home_radius_km, quiet_hours_json }
+
+Watch rules:
+GET    /api/watch-rules
+POST   /api/watch-rules
+PUT    /api/watch-rules/:id
+DELETE /api/watch-rules/:id
+
+Alerts:
+GET  /api/alerts?unreadOnly=0
+POST /api/alerts/:id/read
+
+Also add:
+GET /api/alerts/unread-count
+
+Validation:
+- Validate lat/lon ranges
+- radius_km between 1 and 100
+- hours_window between 1 and 168
+- quiet hours JSON must have start/end "HH:MM"
+
+--------------------------------
+ALERT ENGINE (server-side job)
+
+Implement a server-side job that runs every 10 minutes (setInterval is fine in Replit):
+
+Algorithm:
+1) Load user settings for user_id='local'
+2) If home_lat/home_lon is missing: do nothing
+3) For each enabled watch rule:
+   - Determine effective radius_km: rule radius if set, else settings home_radius_km
+   - Determine quiet hours: rule quiet hours if set, else settings quiet hours
+   - If current time is within quiet hours: skip creating new alerts (but still record that it matched? No, just skip.)
+   - Query external_sightings for:
+     observed_at >= now - hours_window
+     and species matches watch rule
+     and lat/lon is not null
+   - For each candidate sighting:
+     compute distance km from home_lat/home_lon (Haversine)
+     if distance <= radius_km:
+        if not already fired (alert_fires unique):
+           create alert_fires row
+           create alerts row with:
+             title: "{species} reported nearby"
+             message: "{species} at {place_name} ({distance} km), {observed_at}"
+4) Avoid duplicates via UNIQUE(rule_id, external_id)
+5) Keep everything fast: add indexes on external_sightings(species_id, observed_at) and alerts(user_id, read)
+
+--------------------------------
+FRONTEND (React)
+
+Profile tab:
+- Add “Home location” card:
+  - button “Use GPS to set home” (navigator.geolocation)
+  - manual input fields (lat/lon) as fallback
+  - radius setting slider (1–50 km)
+  - quiet hours start/end
+  - save button -> PUT /api/settings
+- Show current home on a small Leaflet preview map (optional)
+
+Lists tab:
+- Target list already exists; add “Watch” toggle per species:
+  - When enabled, create or enable a watch_rule for that species
+  - Allow setting radius and hours window per species (simple modal)
+
+Navigation:
+- Add an Alerts bell icon or badge on bottom nav (Profile tab or its own small panel)
+- Show unread badge count using /api/alerts/unread-count
+
+Alerts screen (can be inside Profile):
+- List alerts (unread first)
+- Mark as read
+- “Open on map” button that navigates to Map tab and centers on alert lat/lon with a temporary highlighted marker.
+
+--------------------------------
+RUN INSTRUCTIONS
+- Add any needed env vars (if external ingestion exists)
+- Ensure server starts both API + job loop
+- Provide commands to seed DB and run client/server in Replit
+- Keep it mobile-first and touch-friendly

@@ -68,12 +68,117 @@ export function initDb() {
       tags TEXT,
       best_months TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS external_sightings (
+      external_id TEXT PRIMARY KEY,
+      provider TEXT,
+      species_id TEXT,
+      species_name TEXT,
+      observed_at TEXT,
+      lat REAL,
+      lon REAL,
+      place_name TEXT,
+      count INTEGER DEFAULT 1,
+      fetched_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS user_settings (
+      user_id TEXT PRIMARY KEY,
+      home_name TEXT,
+      home_lat REAL,
+      home_lon REAL,
+      home_radius_km REAL DEFAULT 10,
+      quiet_hours_json TEXT DEFAULT '{"start":"22:00","end":"07:00"}',
+      created_at TEXT,
+      updated_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS watch_rules (
+      rule_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      species_id TEXT NOT NULL,
+      radius_km REAL DEFAULT 10,
+      hours_window INTEGER DEFAULT 48,
+      quiet_hours_json TEXT DEFAULT '{"start":"22:00","end":"07:00"}',
+      enabled INTEGER DEFAULT 1,
+      created_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS alert_fires (
+      id TEXT PRIMARY KEY,
+      rule_id TEXT NOT NULL,
+      external_id TEXT NOT NULL,
+      fired_at TEXT NOT NULL,
+      UNIQUE(rule_id, external_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS alerts (
+      alert_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      external_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      lat REAL,
+      lon REAL,
+      place_name TEXT,
+      observed_at TEXT,
+      created_at TEXT,
+      read INTEGER DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ext_species_observed ON external_sightings(species_id, observed_at);
+    CREATE INDEX IF NOT EXISTS idx_alerts_user_read ON alerts(user_id, read);
+    CREATE INDEX IF NOT EXISTS idx_watch_rules_user ON watch_rules(user_id, enabled);
   `);
 
   seedSpecies(db);
   seedHotspots(db);
+  seedUserSettings(db);
+  seedExternalSightings(db);
 
   db.close();
+}
+
+function seedUserSettings(db: Database.Database) {
+  db.prepare(`
+    INSERT OR IGNORE INTO user_settings (user_id, home_name, home_lat, home_lon, home_radius_km, quiet_hours_json, created_at, updated_at)
+    VALUES ('local', NULL, NULL, NULL, 10, '{"start":"22:00","end":"07:00"}', datetime('now'), datetime('now'))
+  `).run();
+}
+
+function seedExternalSightings(db: Database.Database) {
+  const count = (db.prepare("SELECT COUNT(*) as c FROM external_sightings").get() as { c: number }).c;
+  if (count > 0) return;
+
+  const insert = db.prepare(`
+    INSERT OR IGNORE INTO external_sightings (external_id, provider, species_id, observed_at, lat, lon, place_name, count, fetched_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const ts = new Date().toISOString();
+  const yesterday = new Date(Date.now() - 86400000).toISOString();
+  const twoDaysAgo = new Date(Date.now() - 2 * 86400000).toISOString();
+
+  const sightings = [
+    ["ext_001", "stub", "havsörn",     yesterday,  59.28, 18.12, "Tyresö, Stockholm", 1, ts],
+    ["ext_002", "stub", "kungsörn",    twoDaysAgo, 58.40, 15.60, "Östergötland",      1, ts],
+    ["ext_003", "stub", "kattuggla",   yesterday,  59.37, 17.95, "Huddinge, Stockholm", 1, ts],
+    ["ext_004", "stub", "sparvhök",    ts,         59.32, 18.05, "Södermalm, Stockholm", 2, ts],
+    ["ext_005", "stub", "ormvråk",     yesterday,  57.70, 11.97, "Göteborg",           3, ts],
+    ["ext_006", "stub", "talgoxe",     ts,         55.60, 13.00, "Malmö",              5, ts],
+    ["ext_007", "stub", "koltrast",    yesterday,  59.85, 17.65, "Uppsala",            2, ts],
+    ["ext_008", "stub", "lövsångare",  twoDaysAgo, 56.87, 14.81, "Växjö",             1, ts],
+    ["ext_009", "stub", "fisktärna",   yesterday,  58.30, 11.40, "Strömstad, Bohuslän", 4, ts],
+    ["ext_010", "stub", "gråhäger",    ts,         59.25, 18.00, "Flemingsberg, Huddinge", 1, ts],
+  ];
+
+  const run = db.transaction(() => {
+    for (const row of sightings) {
+      insert.run(...(row as [string, string, string, string, number, number, string, number, string]));
+    }
+  });
+  run();
 }
 
 function seedSpecies(db: Database.Database) {

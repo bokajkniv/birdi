@@ -9,6 +9,37 @@ function genId() {
 
 const now = () => new Date().toISOString();
 
+// ─── Haversine (km) ──────────────────────────────────────────────────────────
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// ─── Quiet hours check ────────────────────────────────────────────────────────
+function isQuietHours(quietJson: string): boolean {
+  try {
+    const { start, end } = JSON.parse(quietJson);
+    const n = new Date();
+    const [sh, sm] = (start as string).split(":").map(Number);
+    const [eh, em] = (end as string).split(":").map(Number);
+    const nowMin = n.getHours() * 60 + n.getMinutes();
+    const startMin = sh * 60 + sm;
+    const endMin = eh * 60 + em;
+    if (startMin <= endMin) return nowMin >= startMin && nowMin < endMin;
+    return nowMin >= startMin || nowMin < endMin; // crosses midnight
+  } catch {
+    return false;
+  }
+}
+
+// ─── Validation schemas ───────────────────────────────────────────────────────
 const ObservationSchema = z.object({
   species_id: z.string().min(1),
   observed_at: z.string().min(1),
@@ -27,8 +58,108 @@ const TargetSchema = z.object({
   notes: z.string().optional().nullable(),
 });
 
+const quietHoursRegex = /^\d{2}:\d{2}$/;
+
+const SettingsSchema = z.object({
+  home_name: z.string().optional().nullable(),
+  home_lat: z.number().min(-90).max(90).optional().nullable(),
+  home_lon: z.number().min(-180).max(180).optional().nullable(),
+  home_radius_km: z.number().min(1).max(100).optional(),
+  quiet_hours_json: z.string().optional().refine(v => {
+    if (!v) return true;
+    try {
+      const p = JSON.parse(v);
+      return quietHoursRegex.test(p.start) && quietHoursRegex.test(p.end);
+    } catch { return false; }
+  }, "quiet_hours_json must be valid {start,end} HH:MM JSON"),
+});
+
+const WatchRuleSchema = z.object({
+  species_id: z.string().min(1),
+  radius_km: z.number().min(1).max(100).optional(),
+  hours_window: z.number().int().min(1).max(168).optional(),
+  quiet_hours_json: z.string().optional().nullable(),
+  enabled: z.number().int().min(0).max(1).optional(),
+});
+
+// ─── Alert engine ─────────────────────────────────────────────────────────────
+function runAlertEngine() {
+  const db = getDb();
+  try {
+    const settings = db.prepare("SELECT * FROM user_settings WHERE user_id = 'local'").get() as any;
+    if (!settings || settings.home_lat == null || settings.home_lon == null) return;
+
+    const rules = db.prepare(
+      "SELECT wr.*, s.sv_name FROM watch_rules wr JOIN species s ON s.species_id = wr.species_id WHERE wr.user_id = 'local' AND wr.enabled = 1"
+    ).all() as any[];
+
+    for (const rule of rules) {
+      const effectiveRadius = rule.radius_km ?? settings.home_radius_km;
+      const effectiveQuiet = rule.quiet_hours_json ?? settings.quiet_hours_json ?? '{"start":"22:00","end":"07:00"}';
+
+      if (isQuietHours(effectiveQuiet)) continue;
+
+      const cutoff = new Date(Date.now() - rule.hours_window * 3600000).toISOString();
+      const candidates = db.prepare(`
+        SELECT * FROM external_sightings
+        WHERE species_id = ?
+          AND observed_at >= ?
+          AND lat IS NOT NULL
+          AND lon IS NOT NULL
+      `).all(rule.species_id, cutoff) as any[];
+
+      for (const sighting of candidates) {
+        const distKm = haversineKm(settings.home_lat, settings.home_lon, sighting.lat, sighting.lon);
+        if (distKm > effectiveRadius) continue;
+
+        // Try to fire (unique constraint prevents duplicate)
+        try {
+          const fireId = genId();
+          db.prepare(
+            "INSERT INTO alert_fires (id, rule_id, external_id, fired_at) VALUES (?, ?, ?, ?)"
+          ).run(fireId, rule.rule_id, sighting.external_id, now());
+
+          const distStr = distKm < 1 ? "<1 km" : `${Math.round(distKm)} km`;
+          const placeStr = sighting.place_name || "okänd plats";
+          const obsDate = sighting.observed_at ? sighting.observed_at.slice(0, 10) : "?";
+
+          db.prepare(`
+            INSERT INTO alerts (alert_id, user_id, rule_id, external_id, title, message, lat, lon, place_name, observed_at, created_at, read)
+            VALUES (?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+          `).run(
+            genId(),
+            rule.rule_id,
+            sighting.external_id,
+            `${rule.sv_name} rapporterad nära dig`,
+            `${rule.sv_name} sedd vid ${placeStr} (${distStr} bort) – ${obsDate}`,
+            sighting.lat,
+            sighting.lon,
+            sighting.place_name ?? null,
+            sighting.observed_at ?? null,
+            now()
+          );
+
+          console.log(`[alerts] Fired: ${rule.sv_name} @ ${placeStr} (${distStr})`);
+        } catch (e: any) {
+          if (!e.message?.includes("UNIQUE")) {
+            console.error("[alerts] Error firing alert:", e.message);
+          }
+        }
+      }
+    }
+  } catch (e: any) {
+    console.error("[alerts] Engine error:", e.message);
+  } finally {
+    db.close();
+  }
+}
+
 export async function registerRoutes(app: Express): Promise<Server> {
   initDb();
+
+  // Start alert engine loop (every 10 minutes)
+  setTimeout(runAlertEngine, 5000); // initial run after 5s
+  setInterval(runAlertEngine, 10 * 60 * 1000);
 
   // ─── Species ─────────────────────────────────────────────────────────────
   app.get("/api/species", (_req: Request, res: Response) => {
@@ -446,6 +577,168 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       run();
       res.json({ imported });
+    } finally {
+      db.close();
+    }
+  });
+
+  // ─── User Settings ────────────────────────────────────────────────────────
+  app.get("/api/settings", (_req: Request, res: Response) => {
+    const db = getDb();
+    try {
+      const row = db.prepare("SELECT * FROM user_settings WHERE user_id = 'local'").get();
+      res.json(row ?? { user_id: "local", home_lat: null, home_lon: null, home_radius_km: 10, quiet_hours_json: '{"start":"22:00","end":"07:00"}' });
+    } finally {
+      db.close();
+    }
+  });
+
+  app.put("/api/settings", (req: Request, res: Response) => {
+    const parse = SettingsSchema.safeParse(req.body);
+    if (!parse.success) return res.status(400).json({ message: parse.error.message });
+    const d = parse.data;
+    const db = getDb();
+    try {
+      db.prepare(`
+        INSERT INTO user_settings (user_id, home_name, home_lat, home_lon, home_radius_km, quiet_hours_json, created_at, updated_at)
+        VALUES ('local', ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+        ON CONFLICT(user_id) DO UPDATE SET
+          home_name = excluded.home_name,
+          home_lat = excluded.home_lat,
+          home_lon = excluded.home_lon,
+          home_radius_km = excluded.home_radius_km,
+          quiet_hours_json = excluded.quiet_hours_json,
+          updated_at = datetime('now')
+      `).run(
+        d.home_name ?? null,
+        d.home_lat ?? null,
+        d.home_lon ?? null,
+        d.home_radius_km ?? 10,
+        d.quiet_hours_json ?? '{"start":"22:00","end":"07:00"}'
+      );
+      const row = db.prepare("SELECT * FROM user_settings WHERE user_id = 'local'").get();
+      res.json(row);
+    } finally {
+      db.close();
+    }
+  });
+
+  // ─── Watch Rules ──────────────────────────────────────────────────────────
+  app.get("/api/watch-rules", (_req: Request, res: Response) => {
+    const db = getDb();
+    try {
+      const rows = db.prepare(`
+        SELECT wr.*, s.sv_name, s.sci_name, s.rarity_class
+        FROM watch_rules wr
+        JOIN species s ON s.species_id = wr.species_id
+        WHERE wr.user_id = 'local'
+        ORDER BY wr.created_at DESC
+      `).all();
+      res.json(rows);
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/watch-rules", (req: Request, res: Response) => {
+    const parse = WatchRuleSchema.safeParse(req.body);
+    if (!parse.success) return res.status(400).json({ message: parse.error.message });
+    const d = parse.data;
+    const db = getDb();
+    try {
+      // If rule already exists for this species, enable it instead
+      const existing = db.prepare("SELECT * FROM watch_rules WHERE user_id = 'local' AND species_id = ?").get(d.species_id) as any;
+      if (existing) {
+        db.prepare("UPDATE watch_rules SET enabled = 1, radius_km = ?, hours_window = ?, updated_at = ? WHERE rule_id = ?")
+          .run(d.radius_km ?? existing.radius_km, d.hours_window ?? existing.hours_window, now(), existing.rule_id);
+        const row = db.prepare(`SELECT wr.*, s.sv_name, s.sci_name, s.rarity_class FROM watch_rules wr JOIN species s ON s.species_id = wr.species_id WHERE wr.rule_id = ?`).get(existing.rule_id);
+        return res.json(row);
+      }
+      const id = genId();
+      db.prepare(`
+        INSERT INTO watch_rules (rule_id, user_id, species_id, radius_km, hours_window, quiet_hours_json, enabled, created_at)
+        VALUES (?, 'local', ?, ?, ?, ?, 1, ?)
+      `).run(id, d.species_id, d.radius_km ?? 10, d.hours_window ?? 48, d.quiet_hours_json ?? null, now());
+      const row = db.prepare(`SELECT wr.*, s.sv_name, s.sci_name, s.rarity_class FROM watch_rules wr JOIN species s ON s.species_id = wr.species_id WHERE wr.rule_id = ?`).get(id);
+      res.status(201).json(row);
+    } finally {
+      db.close();
+    }
+  });
+
+  app.put("/api/watch-rules/:id", (req: Request, res: Response) => {
+    const parse = WatchRuleSchema.partial().safeParse(req.body);
+    if (!parse.success) return res.status(400).json({ message: parse.error.message });
+    const d = parse.data;
+    const db = getDb();
+    try {
+      const existing = db.prepare("SELECT * FROM watch_rules WHERE rule_id = ?").get(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Not found" });
+      const fields = Object.keys(d);
+      if (fields.length > 0) {
+        const setClause = fields.map(f => `${f} = ?`).join(", ");
+        const values = fields.map(f => (d as Record<string, unknown>)[f] ?? null);
+        db.prepare(`UPDATE watch_rules SET ${setClause} WHERE rule_id = ?`).run(...values, req.params.id);
+      }
+      const row = db.prepare(`SELECT wr.*, s.sv_name, s.sci_name, s.rarity_class FROM watch_rules wr JOIN species s ON s.species_id = wr.species_id WHERE wr.rule_id = ?`).get(req.params.id);
+      res.json(row);
+    } finally {
+      db.close();
+    }
+  });
+
+  app.delete("/api/watch-rules/:id", (req: Request, res: Response) => {
+    const db = getDb();
+    try {
+      const info = db.prepare("DELETE FROM watch_rules WHERE rule_id = ?").run(req.params.id);
+      if (info.changes === 0) return res.status(404).json({ message: "Not found" });
+      res.json({ ok: true });
+    } finally {
+      db.close();
+    }
+  });
+
+  // ─── Alerts ───────────────────────────────────────────────────────────────
+  app.get("/api/alerts/unread-count", (_req: Request, res: Response) => {
+    const db = getDb();
+    try {
+      const row = db.prepare("SELECT COUNT(*) as c FROM alerts WHERE user_id = 'local' AND read = 0").get() as { c: number };
+      res.json({ count: row.c });
+    } finally {
+      db.close();
+    }
+  });
+
+  app.get("/api/alerts", (req: Request, res: Response) => {
+    const db = getDb();
+    try {
+      const unreadOnly = req.query.unreadOnly === "1";
+      let sql = "SELECT a.*, wr.species_id FROM alerts a LEFT JOIN watch_rules wr ON wr.rule_id = a.rule_id WHERE a.user_id = 'local'";
+      if (unreadOnly) sql += " AND a.read = 0";
+      sql += " ORDER BY a.read ASC, a.created_at DESC LIMIT 50";
+      const rows = db.prepare(sql).all();
+      res.json(rows);
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/alerts/:id/read", (req: Request, res: Response) => {
+    const db = getDb();
+    try {
+      const info = db.prepare("UPDATE alerts SET read = 1 WHERE alert_id = ?").run(req.params.id);
+      if (info.changes === 0) return res.status(404).json({ message: "Not found" });
+      res.json({ ok: true });
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/alerts/read-all", (_req: Request, res: Response) => {
+    const db = getDb();
+    try {
+      db.prepare("UPDATE alerts SET read = 1 WHERE user_id = 'local'").run();
+      res.json({ ok: true });
     } finally {
       db.close();
     }

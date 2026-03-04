@@ -2,9 +2,18 @@ import { isLiquidGlassAvailable } from "expo-glass-effect";
 import { Tabs } from "expo-router";
 import { NativeTabs, Icon, Label } from "expo-router/unstable-native-tabs";
 import { BlurView } from "expo-blur";
-import { Platform, StyleSheet, View, useColorScheme } from "react-native";
+import { Platform, StyleSheet, View, Text, useColorScheme } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useQuery } from "@tanstack/react-query";
 import Colors from "@/constants/colors";
+
+function useUnreadCount() {
+  const { data } = useQuery<{ count: number }>({
+    queryKey: ["/api/alerts/unread-count"],
+    refetchInterval: 60000,
+  });
+  return data?.count ?? 0;
+}
 
 function NativeTabLayout() {
   return (
@@ -39,6 +48,7 @@ function ClassicTabLayout() {
   const isIOS = Platform.OS === "ios";
   const isWeb = Platform.OS === "web";
   const theme = isDark ? Colors.dark : Colors.light;
+  const unread = useUnreadCount();
 
   return (
     <Tabs
@@ -98,7 +108,13 @@ function ClassicTabLayout() {
         name="profile"
         options={{
           title: "Profil",
-          tabBarIcon: ({ color, size }) => <Ionicons name="person-outline" size={size} color={color} />,
+          tabBarBadge: unread > 0 ? unread : undefined,
+          tabBarBadgeStyle: { backgroundColor: "#EF4444", fontSize: 10 },
+          tabBarIcon: ({ color, size }) => (
+            <View>
+              <Ionicons name="person-outline" size={size} color={color} />
+            </View>
+          ),
         }}
       />
     </Tabs>

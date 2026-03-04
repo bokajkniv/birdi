@@ -85,3 +85,44 @@ export interface TopSpecies {
   total: number;
   sightings: number;
 }
+
+export interface UserSettings {
+  user_id: string;
+  home_name: string | null;
+  home_lat: number | null;
+  home_lon: number | null;
+  home_radius_km: number;
+  quiet_hours_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WatchRule {
+  rule_id: string;
+  user_id: string;
+  species_id: string;
+  radius_km: number;
+  hours_window: number;
+  quiet_hours_json: string | null;
+  enabled: number;
+  created_at: string;
+  sv_name: string;
+  sci_name: string | null;
+  rarity_class: string | null;
+}
+
+export interface BirdAlert {
+  alert_id: string;
+  user_id: string;
+  rule_id: string;
+  external_id: string;
+  title: string;
+  message: string;
+  lat: number | null;
+  lon: number | null;
+  place_name: string | null;
+  observed_at: string | null;
+  created_at: string;
+  read: number;
+  species_id: string | null;
+}
