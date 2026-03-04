@@ -1,0 +1,169 @@
+You are a senior full-stack engineer. Build a mobile-first PWA called “Sverigelistan” (birdwatching in Sweden) that runs fully inside Replit.
+
+GOAL
+A fast field app to log bird sightings, track personal bird lists (life/year/month/region), view a map, and see basic stats. Must work well on phones.
+
+STACK (Replit-friendly)
+- Frontend: React + Vite
+- Styling: Tailwind CSS
+- Backend: Node.js + Express
+- DB: SQLite (better-sqlite3)
+- Maps: Leaflet + OpenStreetMap
+- Charts: Chart.js (react-chartjs-2)
+- PWA: manifest + service worker (offline cache)
+
+MOBILE UX
+Bottom navigation with 5 tabs:
+Home, Field, Lists, Map, Profile
+Field logging should be possible in ~2–3 taps: choose species, count, save (GPS auto if allowed).
+
+DATABASE (SQLite)
+Create schema + seed data.
+
+Tables:
+1) species(
+  species_id TEXT PRIMARY KEY,
+  sv_name TEXT NOT NULL,
+  en_name TEXT,
+  sci_name TEXT,
+  rarity_class TEXT,
+  habitats TEXT,
+  seasonality_json TEXT
+)
+
+Seed at least 30 Swedish species with Swedish/English/scientific names.
+
+2) observations(
+  observation_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  species_id TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  lat REAL, lon REAL, accuracy_m REAL,
+  place_name TEXT,
+  admin_area TEXT,
+  count INTEGER DEFAULT 1,
+  notes TEXT,
+  created_at TEXT,
+  updated_at TEXT
+)
+
+3) targets(
+  target_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  species_id TEXT NOT NULL,
+  priority INTEGER DEFAULT 3,
+  notes TEXT,
+  created_at TEXT
+)
+
+4) hotspots(
+  hotspot_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  center_lat REAL,
+  center_lon REAL,
+  tags TEXT,
+  best_months TEXT
+)
+
+Seed at least 10 Swedish hotspots with rough coordinates.
+
+API (Express)
+Implement JSON API routes:
+
+Species:
+GET  /api/species
+GET  /api/species/:id
+
+Observations (CRUD):
+GET    /api/observations?from=&to=&species_id=&admin_area=
+POST   /api/observations
+PUT    /api/observations/:id
+DELETE /api/observations/:id
+
+Lists (computed from observations):
+GET /api/lists/life
+GET /api/lists/year?year=
+GET /api/lists/month?year=&month=
+GET /api/lists/region?admin_area=&year=
+
+Targets:
+GET    /api/targets
+POST   /api/targets
+DELETE /api/targets/:id
+
+Hotspots:
+GET /api/hotspots
+
+Stats:
+GET /api/stats/summary
+GET /api/stats/observations-per-month?year=
+GET /api/stats/top-species?from=&to=&limit=
+GET /api/stats/new-species-cumulative?year=
+
+Validate inputs for POST/PUT (use Zod if possible; otherwise manual validation).
+
+FRONTEND PAGES
+Use bottom nav and build these pages:
+
+1) Home
+- total observations
+- total unique species (life list count)
+- “new species this year”
+- latest sightings (last 10)
+- quick actions: Add sighting, Open map
+
+2) Field (fast logging)
+- Add Observation form:
+  species search/typeahead dropdown
+  count stepper (+/-)
+  notes
+  auto date/time now (editable)
+  “Use GPS” button (navigator.geolocation)
+- Quick Log section:
+  show 8 “recently used species” buttons for one-tap logging
+
+3) Lists
+- Life list, Year list, Month list, Region list
+- For each: seen count + list of seen species + list of not-yet-seen species
+- Target list management (add/remove, priority)
+
+4) Map
+- Leaflet map with clustered observation markers
+- Filters: time range (7d/30d/year/all), species filter
+- Hotspots layer toggle
+- Marker popup: species, date/time, count, notes, place_name
+
+5) Profile
+- Export observations as JSON + CSV
+- Import from JSON (validate/merge)
+- Basic settings (privacy default private; can be a stub)
+
+PWA OFFLINE
+- Add manifest.json and service worker
+- Cache static assets so app loads offline
+- When offline, still allow:
+  browsing species
+  viewing saved observations/lists
+  adding observations (if feasible, store locally and send when online; a simple local queue is OK)
+
+PROJECT STRUCTURE
+/server: server.js, db.js, schema.sql, seed.js, routes/*
+/client: Vite React app with pages/components, PWA files
+
+DELIVERABLES
+- Generate all code files
+- Provide “How to run in Replit” instructions
+- Include commands for seeding DB and starting server + client
+
+BUILD ORDER
+1) DB schema + seed
+2) API routes
+3) React UI with bottom nav
+4) Map + charts
+5) PWA offline layer
+6) Export/import
+
+Output:
+- A short plan
+- Then the full code for each file
+- Then run instructions
